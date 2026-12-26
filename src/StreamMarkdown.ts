@@ -33,6 +33,33 @@ import type { ShikiThemeConfig } from './types';
 // (Removed direct KaTeX CSS import to avoid bundling large base64 fonts.)
 // Consumers must import 'katex/dist/katex.min.css' themselves (as documented in README).
 
+// Only the built-in pipeline: a letter rules out block markers, and the
+// allowlist excludes inline syntax, entities, escapes, email and URL schemes.
+// GFM also links bare www. domains. Reject whitespace at either edge.
+function plainParagraph(input: string): Root | undefined {
+    if (
+        input.length < 256 ||
+        !/^[A-Za-z]/.test(input) ||
+        input.endsWith(' ') ||
+        /[^A-Za-z0-9 .,!?'"-]/.test(input) ||
+        /www\./i.test(input)
+    ) {
+        return;
+    }
+
+    return {
+        type: 'root',
+        children: [
+            {
+                type: 'element',
+                tagName: 'p',
+                properties: {},
+                children: [{ type: 'text', value: input }],
+            },
+        ],
+    };
+}
+
 export const StreamMarkdown = defineComponent({
     name: 'StreamMarkdown',
     props: {
@@ -82,13 +109,15 @@ export const StreamMarkdown = defineComponent({
                 return resolved === remarkMath;
             }
         );
-        const processorHasCustomPlugins =
-            props.remarkPlugins.length > 0 || props.rehypePlugins.length > 0;
+        // Track the plugins actually installed, including on a KaTeX rebuild.
+        let processorHasCustomPlugins = false;
 
         // KaTeX loads on demand (see ./math). Until it has loaded the pipeline
         // runs without `rehype-katex`, math renders as its TeX source, and the
         // processor is rebuilt with KaTeX once it arrives.
         const buildProcessor = () => {
+            processorHasCustomPlugins =
+                props.remarkPlugins.length > 0 || props.rehypePlugins.length > 0;
             const next = unified()
                 .use(ensurePlugin(remarkParse))
                 .use(ensurePlugin(remarkGfm));
@@ -630,7 +659,16 @@ export const StreamMarkdown = defineComponent({
                     vnodes.push(...record.vnodes);
                     continue;
                 }
-                const tree = processor.runSync(processor.parse(input)) as Root;
+                const plain =
+                    cacheEligible &&
+                    blocks.length === 1 &&
+                    input === markdownSrc &&
+                    !props.remarkPlugins.length &&
+                    !props.rehypePlugins.length
+                        ? plainParagraph(input)
+                        : undefined;
+                const tree =
+                    plain ?? (processor.runSync(processor.parse(input)) as Root);
                 if (!processorHasKatex && !needsMath)
                     needsMath = containsMath(tree);
                 const nodes = renderChildren(tree.children as any[]);
