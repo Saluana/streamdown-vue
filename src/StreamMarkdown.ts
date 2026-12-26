@@ -561,6 +561,13 @@ export const StreamMarkdown = defineComponent({
                 }
             };
             for (const blk of rawBlocks) {
+                // Standalone line feeds produce no built-in nodes. Plugins can
+                // observe empty roots, and buffered math needs the exact gaps.
+                if (
+                    !processorHasCustomPlugins &&
+                    buffer.length === 0 &&
+                    /^\n*$/.test(blk)
+                ) continue;
                 const count = (blk.match(/\$\$/g) || []).length;
                 if (buffer.length === 0) {
                     if (count % 2 === 1) {

@@ -90,6 +90,29 @@ describe('on-demand KaTeX', () => {
     beforeEach(() => resetMathForTests());
     afterAll(() => preloadMath());
 
+    it('preserves empty roots for plugins installed on a KaTeX rebuild', async () => {
+        const plugins = ref<any[]>([]);
+        const container = node('container');
+        const app = renderer.createApp({
+            render: () => h(StreamMarkdown, {
+                content: 'First\n\nSecond',
+                rehypePlugins: plugins.value,
+            }),
+        });
+        app.mount(container);
+        try {
+            await preloadMath();
+            plugins.value = [() => (tree: any) => {
+                if (!tree.children.length)
+                    tree.children.push({ type: 'text', value: 'separator' });
+            }];
+            await nextTick();
+            expect(serialize(container)).toContain('</p>separator<p');
+        } finally {
+            app.unmount();
+        }
+    });
+
     it('does not load KaTeX for content without math', async () => {
         const html = await renderToString(
             h(StreamMarkdown, { content: '# Title\n\nSome **bold** text and $390K.' })
