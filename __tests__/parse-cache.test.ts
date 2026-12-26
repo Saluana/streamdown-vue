@@ -343,6 +343,15 @@ const progressiveFixtures: Record<string, string[]> = {
         '```\n\n',
         'After fence.',
     ],
+    interruptedFence: [
+        '**unfinished',
+        '\r\n```ts const a = ',
+        '1;\r',
+        '\n```\r\n\r\n> - nested **item**\r\n>   - child',
+        '\r\n\r\n```js\r\n',
+        'x',
+        '\n```\n\nMore **text',
+    ],
     mixed: [
         '# Mixed document\n\n',
         'Paragraph with a [partial link](https://exa',
@@ -576,6 +585,79 @@ describe('parse cache reuse accounting', () => {
             (_, index) =>
                 `Stable paragraph ${index} with enough text to be a real block.`
         ).join('\n\n');
+
+    it('skips the completed table on each open-fence append only', async () => {
+        const cached = mountInstances([cachedSpec()]);
+        const bypass = mountInstances([bypassSpec()]);
+        const check = async (source: string, parses: number) => {
+            parseCalls = runCalls = 0;
+            await cached.setContents([source]);
+            expect(parseCalls).toBe(parses);
+            expect(runCalls).toBe(parses);
+            parseCalls = 0;
+            await bypass.setContents([source]);
+            expect(parseCalls).toBeGreaterThan(0);
+            expect(serialize(cached.instances()[0]!)).toBe(
+                serialize(bypass.instances()[0]!)
+            );
+        };
+        try {
+            // Even an exact match needs a first completed parse at the fence.
+            await check('plain', 1);
+            await check('plain\n```ts\nx', 1);
+            await check('plain\n```ts\nxy', 0);
+            for (const rows of [1, 160]) {
+                const table =
+                    '| A | B |\n| --- | --- |\n' + '| x | y |\n'.repeat(rows);
+                let source = table + '\n```ts\n';
+                await check(source, 1);
+                for (const chunk of ['x', 'y'.repeat(24), '\n', '<script>']) {
+                    source += chunk;
+                    await check(source, 0);
+                }
+                const reference = source + '\n[doc]: https://example.org';
+                await check(reference, 1);
+                await check(reference + 'x', 1);
+                await check(table, 1);
+                await check(table + '| growing', 1);
+            }
+        } finally {
+            cached.app.unmount();
+            bypass.app.unmount();
+        }
+    });
+
+    it('refreshes the prefix and open code props when context changes', async () => {
+        const changed = ref(false);
+        const extra = () =>
+            changed.value
+                ? {
+                      components: { codeblock: PlainCode, p: 'aside' },
+                      allowedLinkPrefixes: ['http://'],
+                      shikiTheme: 'github-light',
+                      codeBlockActions: [{ id: 'custom', label: 'Custom' }],
+                  }
+                : {};
+        const cached = mountInstances([cachedSpec(extra)]);
+        const bypass = mountInstances([bypassSpec(extra)]);
+        try {
+            const source = '[link](https://example.org)\n\n```ts\nx';
+            await cached.setContents([source]);
+            await bypass.setContents([source]);
+            expect(serialize(cached.instances()[0]!)).toContain('href=');
+            changed.value = true;
+            await nextTick();
+            const html = serialize(cached.instances()[0]!);
+            expect(html).toBe(serialize(bypass.instances()[0]!));
+            expect(html).not.toContain('href=');
+            expect(html).toContain('<aside');
+            expect(html).toContain('github-light');
+            expect(html).toContain('Custom');
+        } finally {
+            cached.app.unmount();
+            bypass.app.unmount();
+        }
+    });
 
     it('does not reparse the completed prefix when only the tail changes', async () => {
         const results: Array<{
