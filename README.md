@@ -750,7 +750,7 @@ The default copy button uses the Clipboard API and toggles its success icon only
 ## 11. Mermaid Diagrams
 
 Open Mermaid fences keep their readable source until the closing fence arrives.
-The last 32 finished diagrams are cached by source across row unmounts. Cached
+The default renderer caches the last 32 finished diagrams by source across row unmounts. Cached
 diagrams remount before paint with fresh namespaces for SVG IDs and references,
 so identical diagrams can appear together.
 The source remains during the first render; later edits retain the last successful
@@ -774,7 +774,15 @@ The `MermaidBlock` component handles:
 -   Error fallback (last good diagram)
 -   Copy diagram source
 
-You can override it via `components` if you need advanced theming.
+Use `components.mermaid` to supply a Vue component for both open and closed
+fences. It receives `code`, `streaming` and `allowedImagePrefixes`. If your host
+restricts diagram resources, enforce that policy in your renderer. Markdown
+image filtering does not inspect SVG content.
+
+A wrapper can pass a trusted `renderDiagram(id, code): Promise<{ svg: string }>`
+callback to `MermaidBlock`. Return only safe SVG, since it is inserted as HTML.
+Custom renders bypass the default cache and pending jobs. Changing callbacks
+clears the old diagram. A failed custom draw never invokes the default renderer.
 
 ---
 

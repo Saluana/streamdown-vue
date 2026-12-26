@@ -186,6 +186,17 @@ export const StreamMarkdown = defineComponent({
         const renderChildren = (nodes: any[], parent?: string): any[] =>
             nodes.map((n) => renderNode(n, parent)).filter(Boolean);
 
+        const renderMermaid = (code: string, streaming = false) => {
+            const override = componentsMap.mermaid;
+            return override
+                ? h(override, {
+                      code,
+                      streaming,
+                      allowedImagePrefixes: [...props.allowedImagePrefixes],
+                  })
+                : h(MermaidBlock, { code, streaming });
+        };
+
         function extractText(n: any): string {
             if (n.type === 'text') return n.value;
             if (n.children) return n.children.map(extractText).join('');
@@ -273,7 +284,7 @@ export const StreamMarkdown = defineComponent({
                     ]);
                 }
                 if (lang === 'mermaid') {
-                    return h(MermaidBlock, { code });
+                    return renderMermaid(code);
                 }
                 const CodeComp =
                     (componentsMap['codeblock'] as any) || CodeBlock;
@@ -719,10 +730,7 @@ export const StreamMarkdown = defineComponent({
                     (componentsMap['codeblock'] as any) || CodeBlock;
                 vnodes.push(
                     openFenceInfo.lang === 'mermaid'
-                        ? h(MermaidBlock, {
-                              code: openFenceInfo.code,
-                              streaming: true,
-                          })
+                        ? renderMermaid(openFenceInfo.code, true)
                         : h(CodeComp, {
                               code: openFenceInfo.code,
                               language: openFenceInfo.lang,

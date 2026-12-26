@@ -3,6 +3,7 @@ import {
     h,
     onBeforeUnmount,
     onMounted,
+    type PropType,
     ref,
     watch,
 } from 'vue';
@@ -17,7 +18,7 @@ const cache = new Map<string, string>();
 const MAX_CACHED_DIAGRAMS = 32;
 // Share raw SVG only. Each live view scopes its own copy after awaiting it.
 const pending = new Map<string, Promise<string>>();
-function renderDiagram(mermaid: typeof import('mermaid').default, code: string) {
+function renderDefaultDiagram(mermaid: typeof import('mermaid').default, code: string) {
     // Another view may have finished while this one awaited the import.
     const cached = cache.get(code);
     if (cached) return cached;
@@ -76,6 +77,9 @@ export default defineComponent({
     props: {
         code: { type: String, required: true },
         streaming: { type: Boolean, default: false },
+        renderDiagram: Function as PropType<
+            (id: string, code: string) => Promise<{ svg: string }>
+        >,
     },
     setup(props) {
         const svg = ref('');
@@ -83,29 +87,39 @@ export default defineComponent({
         const error = ref('');
         let revision = 0;
         let disposed = false;
+        let previousRenderer = props.renderDiagram;
 
         const render = async () => {
             const token = ++revision;
-            if (props.streaming) {
+            const draw = props.renderDiagram;
+            // A different renderer may enforce a different resource policy.
+            if (props.streaming || draw !== previousRenderer) {
+                previousRenderer = draw;
                 svg.value = '';
                 error.value = '';
-                return;
             }
+            if (props.streaming) return;
             const code = props.code;
-            const cached = cache.get(code);
-            if (cached) {
-                svg.value = scopeSvg(cached, viewId);
-                error.value = '';
-                return;
-            }
             try {
-                const mermaid = (await import('mermaid')).default;
-                if (disposed || token !== revision) return;
-                if (!initialized) {
-                    mermaid.initialize({ startOnLoad: false });
-                    initialized = true;
+                let output: string;
+                if (draw) {
+                    // Host renders never read, join or populate the default cache.
+                    output = (await draw(`streamdown-mermaid-${++nextId}`, code)).svg;
+                } else {
+                    const cached = cache.get(code);
+                    if (cached) {
+                        svg.value = scopeSvg(cached, viewId);
+                        error.value = '';
+                        return;
+                    }
+                    const mermaid = (await import('mermaid')).default;
+                    if (disposed || token !== revision) return;
+                    if (!initialized) {
+                        mermaid.initialize({ startOnLoad: false });
+                        initialized = true;
+                    }
+                    output = await renderDefaultDiagram(mermaid, code);
                 }
-                const output = await renderDiagram(mermaid, code);
                 if (disposed || token !== revision) return;
                 svg.value = scopeSvg(output, viewId);
                 error.value = '';
@@ -119,7 +133,7 @@ export default defineComponent({
         };
 
         onMounted(() => {
-            watch(() => [props.code, props.streaming], render, {
+            watch(() => [props.code, props.streaming, props.renderDiagram], render, {
                 immediate: true,
             });
         });

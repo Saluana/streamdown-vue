@@ -81,22 +81,103 @@ const settle = async () => {
     await new Promise<void>(resolve => setImmediate(resolve));
     await nextTick();
 };
-function mount(initial: string, open = false) {
+type Draw = InstanceType<typeof MermaidBlock>['$props']['renderDiagram'];
+function mount(initial: string, open = false, draw?: Draw) {
     const code = ref(initial);
     const streaming = ref(open);
+    const renderDiagram = ref<Draw>(draw);
     const host = node('host');
     const app = renderer.createApp({
-        render: () => h(MermaidBlock, { code: code.value, streaming: streaming.value }),
+        render: () => h(MermaidBlock, {
+            code: code.value, streaming: streaming.value, renderDiagram: renderDiagram.value,
+        }),
     });
     app.mount(host);
     return {
-        code, streaming,
+        code, streaming, renderDiagram,
         html: () => host.children[0]?.children[0]?.html,
         source: () => host.children[0]?.children[0]?.children[0]?.text,
         status: () => host.children[0]?.children[1]?.text,
         unmount: () => app.unmount(),
     };
 }
+
+test('custom draws bypass pending and cached defaults without replacing them', async () => {
+    const code = 'same source, different policies';
+    const start = jobs.length;
+    const standard = mount(code);
+    await settle();
+    const calls: string[] = [];
+    const draw = async (id: string, source: string) => {
+        calls.push(id);
+        return { svg: 'private:' + source };
+    };
+    const local = mount(code, false, draw);
+    await settle();
+    expect(local.html()).toEndWith(':private:' + code);
+    jobs[start]!.finish();
+    await settle();
+    const cached = mount(code);
+    const secondLocal = mount(code, false, draw);
+    await settle();
+    expect(new Set([...calls, jobs[start]!.id]).size).toBe(3);
+    expect(calls.length).toBe(2);
+    expect(jobs.length - start).toBe(1);
+    for (const view of [standard, cached]) {
+        expect(view.html()).toEndWith(':' + code);
+        expect(view.html()).not.toContain('private:');
+    }
+    for (const view of [local, secondLocal]) expect(view.html()).toEndWith(':private:' + code);
+    expect(local.html()).not.toBe(secondLocal.html());
+    const blocked = Promise.withResolvers<{ svg: string }>();
+    standard.renderDiagram.value = () => blocked.promise;
+    await nextTick();
+    expect(standard.source()).toBe(code);
+    blocked.reject(new Error('blocked'));
+    await settle();
+    expect(standard.source()).toBe(code);
+    expect(standard.status()).toBe('blocked');
+    expect(jobs.length - start).toBe(1);
+    for (const view of [standard, cached, local, secondLocal]) view.unmount();
+});
+
+test('renderer changes retire old SVG and pending work, and failure never dispatches a default', async () => {
+    const start = jobs.length;
+    const code = 'policy switch';
+    let calls = 0;
+    const draw = async () => { calls++; return { svg: 'first' }; };
+    await renderToString(h(MermaidBlock, { code, renderDiagram: draw }));
+    const view = mount(code, true, draw);
+    await settle();
+    expect(calls).toBe(0);
+    view.streaming.value = false;
+    await settle();
+    expect(view.html()).toEndWith(':first');
+
+    const pending = Promise.withResolvers<{ svg: string }>();
+    view.renderDiagram.value = () => pending.promise;
+    await nextTick();
+    expect(view.source()).toBe(code);
+    expect(view.html()).toBeUndefined();
+    view.renderDiagram.value = async () => { throw Error('denied'); };
+    await settle();
+    pending.resolve({ svg: 'stale' });
+    await settle();
+    expect(view.status()).toBe('denied');
+    expect(view.source()).toBe(code);
+    expect(jobs.length).toBe(start);
+
+    view.renderDiagram.value = undefined;
+    await settle();
+    expect(view.status()).toBeUndefined();
+    expect(jobs[start]?.code).toBe(code);
+    view.renderDiagram.value = draw;
+    await settle();
+    jobs[start]!.finish();
+    await settle();
+    expect(view.html()).toEndWith(':first');
+    view.unmount();
+});
 
 test('SSR, streaming and disposal before import dispatch no work', async () => {
     const start = jobs.length;
