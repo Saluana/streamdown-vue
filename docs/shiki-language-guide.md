@@ -163,6 +163,8 @@ Rendering without any registered languages triggers:
 
 Because CDN loaders are filtered out initially, Streamdown Vue calls `loadRegisteredShikiLanguage(id)` the first time a matching fence is encountered.
 
+Overlapping requests for a grammar and its aliases share one pending load on the current highlighter. Replacing the registered loader starts a separate load on the next request. Once a load settles, a new explicit call can load the grammar again, including after a failure.
+
 ### 5.1 Custom Remote Loader Example
 
 ```ts

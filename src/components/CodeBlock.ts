@@ -280,12 +280,15 @@ export default defineComponent({
                     raw = await props.highlight(input);
                 } else {
                     const highlighter = await useShikiHighlighter();
+                    if (disposed || token !== renderToken) return;
                     if (
                         !highlighter
                             .getLoadedLanguages()
                             .includes(input.language)
                     ) {
                         await loadRegisteredShikiLanguage(input.language);
+                        // Only the latest built-in job needs to tokenize the full input.
+                        if (disposed || token !== renderToken) return;
                     }
                     incremental ??= createStreamingHighlighter(highlighter);
                     raw = incremental(input);
