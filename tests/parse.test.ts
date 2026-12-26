@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { Marked } from 'marked';
+import { Lexer, Marked } from 'marked';
 import { parseBlocks } from '../lib/parse-blocks';
 import { parseIncompleteMarkdown } from '../lib/parse-incomplete-markdown';
 
@@ -48,9 +48,27 @@ test('parseBlocks keeps marked block boundaries', () => {
   }
 });
 
+test('list interruptions preserve marked raw blocks and shared rules', () => {
+  const reference = new Marked({ gfm: true });
+  const hr = Lexer.rules.block.gfm.hr;
+  for (const md of [
+    '- first\n- - -\n\n\nnext',
+    '* first\n*\t*\t*',
+    '- one\r\n\r\n- two\r\n  - nested\r\n  continuation\r\n   ___\r\n',
+    '1. [x] done\n2. [ ] todo\nlazy continuation\n***\n\n- next',
+    '- a\n- - - still an item\n    ---\n+ changed\n- -',
+  ]) {
+    const expected = reference.lexer(md).map((token) => token.raw);
+    expect(parseBlocks(md)).toEqual(expected);
+  }
+  expect(Lexer.rules.block.gfm.hr).toBe(hr);
+  expect(hr.test).toBe(RegExp.prototype.test);
+});
+
 test('parseBlocks stays linear on long documents', () => {
   parseBlocks('warm up\n\n');
   for (const [md, blocks] of [
+    ['- A user gave a short and precise answer.\n'.repeat(2400) + '\nNext', 3],
     ['Paragraph text that is ordinary.\n\n'.repeat(2000), 4000],
     ['Paragraph\n# Heading\n'.repeat(4000), 8000],
   ] as const) {

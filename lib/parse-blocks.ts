@@ -15,6 +15,17 @@ const whitespaceLine = /^\s*$/;
 const setextInterrupt =
     /^(?: {0,3}(?:[*+-]|\d{1,9}[.)]) |(?: {4}| {0,3}\t)| {0,3}(?:`{3,}|~{3,})| {0,3}>| {0,3}#{1,6}(?:\s|$)| {0,3}<[^\n>]+>$| {0,3}\|?(?:[:\- ]*\|)+[:\- ]*$)/;
 
+// Marked's list tokenizer tests hr against every remaining suffix, bypassing
+// Tokenizer.hr. Only this known rule can safely treat the first LF as EOF.
+// Keep exec unchanged so actual breaks still consume all trailing newlines.
+const listHr = /^ {0,3}((?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n+|$)/;
+class FirstLineHr extends RegExp {
+    override test(src: string): boolean {
+        const end = src.indexOf('\n');
+        return super.test(end === -1 ? src : src.slice(0, end));
+    }
+}
+
 class GuardedTokenizer extends Tokenizer {
     override hr(src: string) {
         const char = charAfterIndent(src);
@@ -58,10 +69,17 @@ class GuardedTokenizer extends Tokenizer {
 export const parseBlocks = (markdown: string): string[] => {
     // Only top-level block boundaries are needed, so skip inline tokenizing.
     // A private lexer also keeps global marked configuration out of splitting.
-    const tokens = new Lexer({
-        gfm: true,
-        tokenizer: new GuardedTokenizer(),
-    }).blockTokens(markdown.replace(/\r\n|\r/g, '\n'));
+    const tokenizer = new GuardedTokenizer();
+    const lexer = new Lexer({ gfm: true, tokenizer });
+    // Lexer initializes the tokenizer with shared Marked rules.
+    const { block } = tokenizer.rules;
+    if (block.hr.source === listHr.source && block.hr.flags === '') {
+        tokenizer.rules = {
+            ...tokenizer.rules,
+            block: { ...block, hr: new FirstLineHr(block.hr) },
+        };
+    }
+    const tokens = lexer.blockTokens(markdown.replace(/\r\n|\r/g, '\n'));
     const blocks = tokens.map((token) => token.raw);
 
     // Post-process to merge consecutive blocks that are part of the same math block
