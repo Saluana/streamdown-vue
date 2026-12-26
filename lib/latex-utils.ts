@@ -124,6 +124,18 @@ export function normalizeDisplayMath(content: string): string {
     });
 }
 
+// The original dot-based check requires at least one pair within a single
+// JS line. Once enabled, the replacement pass can span Unicode separators.
+function hasInlineBracketPair(line: string): boolean {
+    const first = line.indexOf('\\[');
+    if (first === -1 || !line.includes('\\]', first + 2)) return false;
+    if (!/[\u2028\u2029]/.test(line)) return true;
+    return line.split(/[\u2028\u2029]/).some((part) => {
+        const start = part.indexOf('\\[');
+        return start !== -1 && part.includes('\\]', start + 2);
+    });
+}
+
 export function normalizeBracketDisplayMath(content: string): string {
     const normalized = content.replace(/\r\n?/g, '\n');
     const lines = normalized.split('\n');
@@ -267,19 +279,22 @@ export function normalizeBracketDisplayMath(content: string): string {
             upgraded.push(line);
             continue;
         }
-        if (/\\\[.*?\\\]/.test(line) && !/^\s*\\\[/.test(line)) {
+        if (hasInlineBracketPair(line) && !/^\s*\\\[/.test(line)) {
             const pieces: string[] = [];
-            const inlineRegex = /\\\[([^\n]*?)\\\]/g;
             let lastIndex = 0;
-            let m: RegExpExecArray | null;
-            while ((m = inlineRegex.exec(line))) {
-                const before = line.slice(lastIndex, m.index);
+            while (true) {
+                const start = line.indexOf('\\[', lastIndex);
+                if (start === -1) break;
+                const end = line.indexOf('\\]', start + 2);
+                // No later opener can close either. Keep the entire tail.
+                if (end === -1) break;
+                const before = line.slice(lastIndex, start);
                 if (before.trim().length) pieces.push(before);
-                const inner = (m[1] ?? '').trim();
+                const inner = line.slice(start + 2, end).trim();
                 pieces.push('$$');
                 if (inner.length) pieces.push(inner);
                 pieces.push('$$');
-                lastIndex = m.index + m[0].length;
+                lastIndex = end + 2;
             }
             const after = line.slice(lastIndex);
             if (after.trim().length) pieces.push(after);
