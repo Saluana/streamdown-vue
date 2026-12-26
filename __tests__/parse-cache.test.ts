@@ -8,6 +8,7 @@ import {
     ref,
 } from 'vue';
 import type { Plugin } from 'unified';
+import { preloadMath, resetMathForTests } from '../src/math';
 import * as realUnifiedNs from 'unified';
 
 // Wrap `unified` before StreamMarkdown is imported so we can count real
@@ -570,6 +571,78 @@ describe('parse cache differential output', () => {
 });
 
 describe('parse cache reuse accounting', () => {
+    it('skips Unified only for unambiguous long plain paragraphs', async () => {
+        const harness = mountInstances([cachedSpec()]);
+        const plain = 'A'.repeat(256);
+        try {
+            for (const input of [plain, plain + '  "Yes," it\'s 42-year-old prose!?']) {
+                parseCalls = runCalls = 0;
+                await harness.setContents([input]);
+                expect([parseCalls, runCalls]).toEqual([0, 0]);
+                expect(serialize(harness.instances()[0]!)).toContain(input);
+            }
+            for (const input of [
+                plain.slice(1), ' ' + plain, '1. ' + plain, plain + ' ',
+                plain + '\n', plain + '\r', plain + '\tB', plain + ' Www.example.org',
+                plain + ' a@b.com', plain + ' &amp;', plain + ' \\*', plain + ' **bold**',
+                plain + '\n\n[id]: https://example.org',
+            ]) {
+                runCalls = 0;
+                await harness.setContents([input]);
+                expect(runCalls).toBeGreaterThan(0);
+            }
+        } finally {
+            harness.app.unmount();
+        }
+    });
+
+    it('matches full parsing across plain paragraph boundaries and edits', async () => {
+        const plain = 'Ordinary sentence. '.repeat(16) + 'End';
+        await assertMatchesBypass([plain, ' w', 'W', 'w.', 'example.org', ' **bold**']);
+        await assertMatchesBypass([plain, '\n\nNext', ' paragraph']);
+        const extra = () => ({ components: { p: 'section' } });
+        const harness = mountInstances([cachedSpec(extra), bypassSpec(extra)]);
+        try {
+            for (const input of [
+                plain,
+                plain + ' [link',
+                plain + ' [link](https://example.org)',
+                plain,
+                '',
+                plain,
+            ]) {
+                await harness.setContents([input, input]);
+                const [cached, bypass] = harness.instances();
+                expect(serialize(cached!)).toBe(serialize(bypass!));
+            }
+        } finally {
+            harness.app.unmount();
+        }
+    });
+
+    it('honors plugins installed during a KaTeX rebuild even after props change', async () => {
+        resetMathForTests();
+        const plugins = ref<Plugin[]>([]);
+        const harness = mountInstances([
+            cachedSpec(() => ({ rehypePlugins: plugins.value })),
+        ]);
+        let runs = 0;
+        try {
+            const plain = 'A'.repeat(256);
+            await harness.setContents([plain]);
+            await preloadMath();
+            plugins.value = [() => () => { runs++; }];
+            await harness.setContents([plain + 'B']);
+            expect(runs).toBe(1);
+            plugins.value = [];
+            await harness.setContents([plain + 'C']);
+            expect(runs).toBe(2);
+        } finally {
+            harness.app.unmount();
+            resetMathForTests();
+        }
+    });
+
     const stableParagraphs = (count: number) =>
         Array.from(
             { length: count },
