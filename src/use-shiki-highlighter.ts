@@ -18,6 +18,11 @@ import { isRemoteLanguageLoader } from './shiki/cdn';
 let highlighter: HighlighterCore | null = null;
 let highlighterPromise: Promise<HighlighterCore> | null = null;
 
+const pendingLanguages = new Map<
+    string,
+    { loader: LanguageInput; promise: Promise<boolean> }
+>();
+
 const themes: ThemeInput[] = [githubLight, githubDark];
 
 let regexEngine: ReturnType<typeof createJavaScriptRegexEngine> | null = null;
@@ -59,29 +64,48 @@ const prepareLanguageInputs = (): LanguageInput[] => {
 export function __resetHighlighterForTests(): void {
     highlighter = null;
     highlighterPromise = null;
+    pendingLanguages.clear();
 }
 
 export async function loadRegisteredShikiLanguage(
     lang: string
 ): Promise<boolean> {
-    if (!highlighter) return false;
-    const { inputs } = resolveLanguageInputs([lang]);
-    if (!inputs.length) return false;
-    await highlighter.loadLanguage(...inputs);
-    return true;
+    const instance = highlighter;
+    if (!instance) return false;
+    const { inputs, resolved } = resolveLanguageInputs([lang]);
+    const id = resolved[0];
+    const loader = inputs[0];
+    if (!id || !loader) return false;
+
+    const pending = pendingLanguages.get(id);
+    if (pending?.loader === loader) return pending.promise;
+
+    // Publish before invoking user loaders, which may themselves request a grammar.
+    const promise = Promise.resolve()
+        .then(() => instance.loadLanguage(loader))
+        .then(() => true)
+        .finally(() => {
+            // A replacement registration or reset may have started a newer load.
+            if (pendingLanguages.get(id)?.promise === promise) {
+                pendingLanguages.delete(id);
+            }
+        });
+    pendingLanguages.set(id, { loader, promise });
+    return promise;
 }
 
 export async function useShikiHighlighter(): Promise<HighlighterCore> {
     if (!highlighterPromise) {
         const langs = prepareLanguageInputs();
-        highlighterPromise = createHighlighterCore({
+        const creation = createHighlighterCore({
             themes,
             langs,
             engine: ensureEngine(),
         }).then((instance) => {
-            highlighter = instance;
+            if (highlighterPromise === creation) highlighter = instance;
             return instance;
         });
+        highlighterPromise = creation;
     }
     return await highlighterPromise;
 }
