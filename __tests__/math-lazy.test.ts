@@ -1,7 +1,8 @@
-import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { createRenderer, defineComponent, h, nextTick, ref } from 'vue';
 import { renderToString } from '@vue/server-renderer';
 import { StreamMarkdown } from '../src/StreamMarkdown';
+import * as math from '../src/math';
 import { getRehypeKatex, preloadMath, resetMathForTests } from '../src/math';
 
 // KaTeX loads on demand. Failure modes covered here:
@@ -61,10 +62,10 @@ const serialize = (n: HostNode): string => {
     return `<${n.tag}${attrs}>${n.children.map(serialize).join('')}</${n.tag}>`;
 };
 
-const mountMarkdown = (initial: string) => {
+const mountMarkdown = (initial: string, components = {}) => {
     const content = ref(initial);
     const app = renderer.createApp(defineComponent({
-        setup: () => () => h(StreamMarkdown, { content: content.value }),
+        setup: () => () => h(StreamMarkdown, { content: content.value, components }),
     }));
     const container = node('container');
     app.mount(container);
@@ -137,6 +138,29 @@ describe('on-demand KaTeX', () => {
         expect(view.html()).toContain('katex-display');
         expect(view.html()).not.toContain('math-pending');
         view.unmount();
+    });
+
+    it('retries failed math in a reused open-fence prefix and upgrades it', async () => {
+        const load = spyOn(math, 'preloadMath').mockRejectedValueOnce(
+            new Error('chunk unavailable')
+        );
+        const source = '$$\nx^2\n$$\n\n```ts\nx';
+        const view = mountMarkdown(source, {
+            codeblock: ({ code }: { code: string }) => h('pre', code),
+        });
+        try {
+            await nextTick();
+            expect(load).toHaveBeenCalledTimes(1);
+            expect(view.html()).toContain('math-pending');
+            await view.set(source + 'y');
+            expect(load).toHaveBeenCalledTimes(2);
+            await settle();
+            expect(view.html()).toContain('katex-display');
+            expect(view.html()).not.toContain('math-pending');
+        } finally {
+            view.unmount();
+            load.mockRestore();
+        }
     });
 
     it('uses KaTeX loaded by another instance when math streams in later', async () => {

@@ -292,6 +292,7 @@ export const StreamMarkdown = defineComponent({
             vnodes: VNode[];
             context: unknown[];
             completed: boolean;
+            needsMath: boolean;
         };
         const parseCache: {
             source: string | null;
@@ -513,9 +514,9 @@ export const StreamMarkdown = defineComponent({
             // Reuse is decided here, at the final prepared-input/processor
             // boundary, and only for an unbroken prefix of records whose exact
             // parser input still matches. Any earlier or uncertain change stops
-            // reuse from that position onward (full reparse). The last
-            // non-whitespace block is always reparsed even when synthetic repairs
-            // make it look closed.
+            // reuse from that position onward (full reparse). Only an open
+            // fence moves the active tail outside these blocks. In that case
+            // the final prefix block must already have been completed.
             //
             // Assumptions future changes must preserve:
             // - preprocessing, block splitting/merging, and per-block repair stay
@@ -537,11 +538,15 @@ export const StreamMarkdown = defineComponent({
                     parseCache.records.length,
                     blocks.length
                 );
-                while (
-                    reuseCount < limit &&
-                    reuseCount < lastMeaningfulIndex &&
-                    parseCache.records[reuseCount]!.input === blocks[reuseCount]
-                ) {
+                while (reuseCount < limit) {
+                    const record = parseCache.records[reuseCount]!;
+                    if (
+                        reuseCount >= lastMeaningfulIndex &&
+                        !(openFenceInfo && record.completed)
+                    ) {
+                        break;
+                    }
+                    if (record.input !== blocks[reuseCount]) break;
                     reuseCount++;
                 }
             }
@@ -553,6 +558,8 @@ export const StreamMarkdown = defineComponent({
                 const input = blocks[i]!;
                 if (i < reuseCount) {
                     const record = parseCache.records[i]!;
+                    // A failed KaTeX load must retry even on a full cache hit.
+                    needsMath ||= record.needsMath;
                     if (cacheEligible) nextRecords.push(record);
                     if (
                         !record.completed ||
@@ -568,8 +575,8 @@ export const StreamMarkdown = defineComponent({
                     continue;
                 }
                 const tree = processor.runSync(processor.parse(input)) as Root;
-                if (!processorHasKatex && !needsMath)
-                    needsMath = containsMath(tree);
+                const blockNeedsMath = !processorHasKatex && containsMath(tree);
+                needsMath ||= blockNeedsMath;
                 const nodes = renderChildren(tree.children as any[]);
                 const completed =
                     i < lastMeaningfulIndex || Boolean(openFenceInfo);
@@ -581,6 +588,7 @@ export const StreamMarkdown = defineComponent({
                         vnodes: rendered,
                         context: renderContext,
                         completed,
+                        needsMath: blockNeedsMath,
                     });
                 vnodes.push(...rendered);
             }
