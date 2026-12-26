@@ -6,6 +6,7 @@ import {
     ref,
     watch,
 } from 'vue';
+import type { HighlighterCore } from 'shiki/core';
 import type { PropType } from 'vue';
 import CopyButton from './CopyButton';
 import DownloadButton from './DownloadButton';
@@ -120,8 +121,11 @@ export default defineComponent({
         let committedToken = 0;
         let disposed = false;
         let contextRevision = 0;
-        let highlighted: { input: CodeHighlightInput; raw: string } | null =
-            null;
+        let highlighted: {
+            input: CodeHighlightInput;
+            raw: string;
+            highlighter?: HighlighterCore;
+        } | null = null;
         let incremental:
             ReturnType<typeof createStreamingHighlighter> | undefined;
         const currentTheme = (): ShikiThemeConfig => {
@@ -276,8 +280,21 @@ export default defineComponent({
             };
             try {
                 let raw: string;
+                let builtIn: HighlighterCore | undefined;
                 if (props.highlight) {
                     raw = await props.highlight(input);
+                } else if (
+                    highlighted &&
+                    sameContext(highlighted.input) &&
+                    incremental &&
+                    highlighted.highlighter
+                        ?.getLoadedLanguages()
+                        .includes(input.language)
+                ) {
+                    // A warm append can commit before Vue patches the body.
+                    // Skip building and parsing a temporary plaintext tail.
+                    builtIn = highlighted.highlighter;
+                    raw = incremental(input);
                 } else {
                     const highlighter = await useShikiHighlighter();
                     if (disposed || token !== renderToken) return;
@@ -292,6 +309,7 @@ export default defineComponent({
                     }
                     incremental ??= createStreamingHighlighter(highlighter);
                     raw = incremental(input);
+                    builtIn = highlighter;
                 }
                 // Appends may overtake this job; a completed prefix is still useful.
                 // Replacements, context changes and teardown must invalidate it.
@@ -303,7 +321,7 @@ export default defineComponent({
                     props.code.startsWith(input.code)
                 ) {
                     committedToken = token;
-                    highlighted = { input, raw };
+                    highlighted = { input, raw, highlighter: builtIn };
                     refreshHtml();
                 }
             } catch {
@@ -348,8 +366,9 @@ export default defineComponent({
                     contextRevision++;
                     highlighted = null;
                 }
-                refreshHtml();
                 render();
+                // Pending jobs still need an immediate escaped preview.
+                if (committedToken !== renderToken) refreshHtml();
             },
             { flush: 'post' },
         );
