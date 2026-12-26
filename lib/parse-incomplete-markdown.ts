@@ -98,7 +98,10 @@ const maskCodeRegions = (text: string): string => {
 // Brackets inside code are literal, so they are matched on masked text
 const handleIncompleteLinksAndImages = (text: string): string => {
     const masked = maskCodeRegions(text);
-    const linkMatch = masked.match(linkImagePattern);
+    // The end-anchored match cannot cross a closing bracket. Skip the
+    // prefix so earlier openers don't each rescan it up to the same ']'.
+    const suffix = masked.slice(masked.lastIndexOf(']') + 1);
+    const linkMatch = suffix.match(linkImagePattern);
 
     if (linkMatch) {
         const group = linkMatch[1];
