@@ -569,6 +569,140 @@ describe('parse cache differential output', () => {
     });
 });
 
+describe('unchanged effective documents', () => {
+    it('skips parsing for equivalent props while patching the wrapper and reactive children', async () => {
+        const tick = ref(0);
+        const label = ref('first');
+        const Strong = defineComponent({
+            setup: () => () => h('b', label.value),
+        });
+        const harness = mountInstances([{
+            initialContent: 'Intro\n\n**tail**',
+            props: () => ({
+                components: { strong: Strong },
+                allowedLinkPrefixes: ['https://'],
+                className: 'message-' + tick.value,
+                'data-tick': tick.value,
+            }),
+        }]);
+        try {
+            parseCalls = runCalls = 0;
+            for (const value of [1, 2]) {
+                tick.value = value;
+                await nextTick();
+                const root = harness.instances()[0]!;
+                expect(root.props.class).toContain('message-' + value);
+                expect(root.props['data-tick']).toBe(value);
+            }
+            label.value = 'second';
+            await nextTick();
+            expect(serialize(harness.container)).toContain('second');
+            expect([parseCalls, runCalls]).toEqual([0, 0]);
+            await harness.setContents(['Intro\n\n**tail**!']);
+            expect(runCalls).toBe(1);
+            expect(serialize(harness.container)).toContain('!');
+        } finally {
+            harness.app.unmount();
+        }
+    });
+
+    it('keys reuse on effective slot text and repair mode', async () => {
+        const repair = ref(true);
+        const harness = mountInstances([{
+            initialContent: 'fallback',
+            slot: () => '',
+            props: () => ({ parseIncompleteMarkdown: repair.value }),
+        }]);
+        try {
+            await harness.setSlotText(0, 'Title\n-');
+            parseCalls = 0;
+            await harness.setContents(['replacement']);
+            expect(parseCalls).toBe(0);
+            expect(serialize(harness.container)).not.toContain('<h2');
+            repair.value = false;
+            await nextTick();
+            expect(serialize(harness.container)).toContain('<h2');
+            await harness.setSlotText(0, ' ');
+            expect(serialize(harness.container)).toContain('replacement');
+        } finally {
+            harness.app.unmount();
+        }
+    });
+
+    it('reapplies changing origins and link and image policies to identical text', async () => {
+        const origin = ref('https://one.test');
+        const links = ref(['https://']);
+        const images = ref(['https://']);
+        const extra = () => ({
+            defaultOrigin: origin.value,
+            allowedLinkPrefixes: links.value,
+            allowedImagePrefixes: images.value,
+        });
+        const harness = mountInstances([cachedSpec(extra), bypassSpec(extra)]);
+        const source = '[doc](/page) ![pic](/photo) [bad](javascript:alert)';
+        try {
+            await harness.setContents([source, source]);
+            for (const change of [
+                () => { origin.value = 'https://two.test'; },
+                () => { links.value.length = 0; },
+                () => { images.value = []; },
+            ]) {
+                change();
+                await nextTick();
+                const [cached, bypass] = harness.instances();
+                const html = serialize(cached!);
+                expect(html).toBe(serialize(bypass!));
+                expect(html).not.toContain('javascript:');
+                expect(html.includes('href="https://two.test/page"')).toBe(Boolean(links.value.length));
+                expect(html.includes('src="https://two.test/photo"')).toBe(Boolean(images.value.length));
+            }
+        } finally {
+            harness.app.unmount();
+        }
+    });
+
+    it('distinguishes in-place component edits from removed image prefixes', async () => {
+        const components = ref<Record<string, string>>({});
+        const prefixes = ref(['p', 'aside']);
+        const harness = mountInstances([{
+            initialContent: '![pic](photo) text\n\ntail',
+            props: () => ({
+                components: components.value,
+                allowedImagePrefixes: prefixes.value,
+            }),
+        }]);
+        try {
+            expect(serialize(harness.container)).toContain('src="photo"');
+            components.value.p = 'aside';
+            prefixes.value.splice(0);
+            await nextTick();
+            const html = serialize(harness.container);
+            expect(html).not.toContain('<img');
+            expect(html).toContain('<aside> text</aside>');
+        } finally {
+            harness.app.unmount();
+        }
+    });
+
+    it('keeps plugin and definition bypasses on identical source', async () => {
+        const tick = ref(0);
+        for (const spec of [
+            { ...bypassSpec(() => ({ class: String(tick.value) })), initialContent: 'plain' },
+            { ...cachedSpec(() => ({ class: String(tick.value) })), initialContent: '[id]: /url' },
+        ]) {
+            const harness = mountInstances([spec]);
+            try {
+                runCalls = 0;
+                tick.value++;
+                await nextTick();
+                expect(runCalls).toBeGreaterThan(0);
+            } finally {
+                harness.app.unmount();
+            }
+        }
+    });
+});
+
 describe('parse cache reuse accounting', () => {
     const stableParagraphs = (count: number) =>
         Array.from(
