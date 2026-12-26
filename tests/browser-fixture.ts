@@ -462,12 +462,12 @@ const cases = {
             .querySelector(diagramSelector)!
             .getBoundingClientRect().height;
         dispose();
-        const code = 'graph TD\nC --> D\n';
+        const code = ref('graph TD\nC --> D\n');
         app = createApp({
             render: () =>
                 h('section', [
-                    h(MermaidBlock, { code }),
-                    h(MermaidBlock, { code }),
+                    h(MermaidBlock, { code: code.value }),
+                    h(MermaidBlock, { code: code.value }),
                 ]),
         });
         app.mount(root);
@@ -477,39 +477,55 @@ const cases = {
                 !root.querySelector('pre'),
             'cached diagrams must remount before paint without a source placeholder',
         );
-        const ids = [...root.querySelectorAll('svg [id], svg[id]')].map(
-            (node) => node.id,
-        );
-        check(
-            new Set(ids).size === ids.length,
-            'simultaneous cached diagrams must have distinct SVG ids',
-        );
-        for (const svg of root.querySelectorAll(diagramSelector)) {
+        for (const svg of root.querySelectorAll(diagramSelector))
             check(
                 Math.abs(svg.getBoundingClientRect().height - height) <= 1,
                 'cached diagrams must retain their rendered height',
             );
-            for (const node of svg.querySelectorAll('*')) {
-                for (const attribute of [...node.attributes]) {
-                    const targets = [
-                        ...attribute.value.matchAll(
-                            /url\(["']?#([^"')]+)["']?\)/g,
-                        ),
-                    ].map((match) => match[1]);
-                    if (
-                        attribute.name === 'href' &&
-                        attribute.value.startsWith('#')
-                    )
-                        targets.push(attribute.value.slice(1));
-                    for (const target of targets)
-                        check(
-                            svg.querySelector(`[id="${target}"]`),
-                            'cached SVG references must resolve within their own diagram',
-                        );
+        const checkScopes = () => {
+            const ids = [...root.querySelectorAll('svg [id], svg[id]')].map(
+                (node) => node.id,
+            );
+            check(
+                new Set(ids).size === ids.length,
+                'simultaneous diagrams must have distinct SVG ids',
+            );
+            for (const svg of root.querySelectorAll(diagramSelector)) {
+                for (const node of svg.querySelectorAll('*')) {
+                    for (const attribute of [...node.attributes]) {
+                        const targets = [
+                            ...attribute.value.matchAll(
+                                /url\(["']?#([^"')]+)["']?\)/g,
+                            ),
+                        ].map((match) => match[1]);
+                        if (
+                            attribute.name === 'href' &&
+                            attribute.value.startsWith('#')
+                        )
+                            targets.push(attribute.value.slice(1));
+                        for (const target of targets)
+                            check(
+                                svg.querySelector(`[id="${target}"]`),
+                                'SVG references must resolve within their own diagram',
+                            );
+                    }
                 }
             }
-        }
-        return { rendered: true, cachedCopies: 2, uniqueIds: ids.length };
+            return ids.length;
+        };
+        const uniqueIds = checkScopes();
+        code.value = 'graph TD\nE --> F\n';
+        const updated = () =>
+            [...root.querySelectorAll(diagramSelector)].filter((svg) =>
+                [...svg.querySelectorAll('.nodeLabel')].some(
+                    (node) => node.textContent === 'E',
+                ),
+            ).length;
+        await tick();
+        for (let i = 0; i < 100 && updated() !== 2; i++) await delay(30);
+        check(updated() === 2, 'both uncached copies must finish rendering');
+        const uncachedIds = checkScopes();
+        return { rendered: true, cachedCopies: 2, uniqueIds, uncachedIds };
     },
     async hydration() {
         dispose();
