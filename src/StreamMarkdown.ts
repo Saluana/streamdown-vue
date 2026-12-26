@@ -312,10 +312,37 @@ export const StreamMarkdown = defineComponent({
 
         const isWhitespaceBlock = (block: string) => block.trim().length === 0;
 
+        // Keep one open-fence prefix only when protecting literal code
+        // actually required a range parse. Plain prose takes the cheap path.
+        let latexPrefix: { raw: string; normalized: string } | null = null;
+        const applyLatexPreprocessing = (
+            raw: string,
+            cachePrefix: boolean,
+            canReuse: boolean
+        ): string => {
+            if (cachePrefix && canReuse && latexPrefix?.raw === raw)
+                return latexPrefix.normalized;
+
+            latexPrefix = null;
+            let parsedRanges = false;
+            const normalized = normalizeLatexOutsideCode(raw, (text) => {
+                parsedRanges = true;
+                // Protect dangling streaming code spans before their closer arrives.
+                return processor.parse(
+                    props.parseIncompleteMarkdown
+                        ? closeOpenInlineCode(text)
+                        : text
+                );
+            });
+            if (cachePrefix && parsedRanges) latexPrefix = { raw, normalized };
+            return normalized;
+        };
+
         // Release the current document's parsed trees as soon as the component
         // unmounts. The cache never holds prior documents or other instances.
         onBeforeUnmount(() => {
             disposed = true;
+            latexPrefix = null;
             parseCache.records.length = 0;
             parseCache.source = null;
         });
@@ -418,19 +445,6 @@ export const StreamMarkdown = defineComponent({
                 }
             }
 
-            // Light LaTeX preprocessing (matrix row breaks + bracket math + display math)
-            // that leaves Markdown code literal. Code is located with this processor's
-            // parser; when incomplete markdown is repaired, a dangling backtick is closed
-            // first so a streaming code span is protected before its closer arrives.
-            const applyLatexPreprocessing = (raw: string): string =>
-                normalizeLatexOutsideCode(raw, (text) =>
-                    processor.parse(
-                        props.parseIncompleteMarkdown
-                            ? closeOpenInlineCode(text)
-                            : text
-                    )
-                );
-
             // Decide whether this render may reuse cached completed blocks.
             const referencesPresent =
                 referenceDefinitionPattern.test(markdownSrc);
@@ -457,7 +471,11 @@ export const StreamMarkdown = defineComponent({
                     /\n {0,3}-[ \t]*$/,
                     ''
                 );
-            const toProcess = applyLatexPreprocessing(sourceToProcess);
+            const toProcess = applyLatexPreprocessing(
+                sourceToProcess,
+                cacheEligible && openFenceInfo !== null,
+                canReuse
+            );
 
             // First split into coarse blocks (only prefix portion if open fence in progress).
             let rawBlocks = parseBlocks(toProcess);

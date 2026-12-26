@@ -719,13 +719,51 @@ describe('parse cache reuse accounting', () => {
             expect(parseCalls).toBe(runCalls);
             parseCalls = 0;
             runCalls = 0;
-            // One range parse per render, even with an open fence.
+            // A new mixed prefix still needs one range parse.
             await harness.setContents([
                 'Math \\[ x \\] beside `\\[code\\]`.\n\n```ts\nconst a = 1;',
             ]);
             expect(parseCalls).toBe(runCalls + 1);
         } finally {
             harness.app.unmount();
+        }
+    });
+
+    it('reuses range preprocessing only for an unchanged eligible open fence', async () => {
+        const progressive = ref(true);
+        const options = () => ({ parseIncompleteMarkdown: progressive.value });
+        const view = mountInstances([cachedSpec(options), bypassSpec(options)]);
+        const check = async (source: string, hit: boolean) => {
+            parseCalls = runCalls = 0;
+            await view.setContents([source, source]);
+            // Only block parses have a matching runSync. The plugin instance
+            // always needs one range parse, the other needs one on a miss.
+            expect(parseCalls - runCalls).toBe(hit ? 1 : 2);
+            const [cached, bypass] = view.instances();
+            expect(serialize(cached!)).toBe(serialize(bypass!));
+        };
+        const open = 'Literal `\\[keep\\]`.\r\n\r\n```ts\r\nx';
+        const edited = open.replace('keep', 'edit');
+        try {
+            await check(open, false);
+            await check(open + 'y', true);
+            await check(edited, false);
+            const burst = edited + 'z'.repeat(64);
+            await check(burst, true);
+            const closed = burst + '\r\n```';
+            await check(closed, false);
+            await check(closed + '\n\n```js\na', false);
+            await check(closed + '\n\n```js\nab', true);
+            await check(open, false);
+            await check(open + '\n[id]: /target', false);
+            await check(open + '\n[id]: /target2', false);
+            progressive.value = false;
+            await check(open + 'a', false);
+            progressive.value = true;
+            await check(open + 'ab', false);
+            await check(open + 'abc', true);
+        } finally {
+            view.app.unmount();
         }
     });
 
