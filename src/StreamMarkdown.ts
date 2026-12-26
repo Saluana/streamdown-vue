@@ -82,13 +82,15 @@ export const StreamMarkdown = defineComponent({
                 return resolved === remarkMath;
             }
         );
-        const processorHasCustomPlugins =
-            props.remarkPlugins.length > 0 || props.rehypePlugins.length > 0;
+        // Track the plugins actually installed, including on a KaTeX rebuild.
+        let processorHasCustomPlugins = false;
 
         // KaTeX loads on demand (see ./math). Until it has loaded the pipeline
         // runs without `rehype-katex`, math renders as its TeX source, and the
         // processor is rebuilt with KaTeX once it arrives.
         const buildProcessor = () => {
+            processorHasCustomPlugins =
+                props.remarkPlugins.length > 0 || props.rehypePlugins.length > 0;
             const next = unified()
                 .use(ensurePlugin(remarkParse))
                 .use(ensurePlugin(remarkGfm));
@@ -475,6 +477,13 @@ export const StreamMarkdown = defineComponent({
                 }
             };
             for (const blk of rawBlocks) {
+                // Standalone line feeds produce no built-in nodes. Plugins can
+                // observe empty roots, and buffered math needs the exact gaps.
+                if (
+                    !processorHasCustomPlugins &&
+                    buffer.length === 0 &&
+                    /^\n*$/.test(blk)
+                ) continue;
                 const count = (blk.match(/\$\$/g) || []).length;
                 if (buffer.length === 0) {
                     if (count % 2 === 1) {

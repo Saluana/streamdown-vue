@@ -294,6 +294,12 @@ const assertMatchesBypass = async (
 };
 
 const progressiveFixtures: Record<string, string[]> = {
+    separators: [
+        '\n\nFirst\r\n\r\n\r\nSecond',
+        '\n\n\u00a0\n\nThird\n\n',
+        '$$\na\n\nb',
+        '\n$$\n\n```text\na\n\nb\n```\n\nEnd',
+    ],
     paragraphs: [
         'First paragraph with **bold** and `code`.',
         '\n\nSecond paragraph starts here',
@@ -465,9 +471,9 @@ describe('parse cache differential output', () => {
             // Per-block parsing means the definition does not resolve the earlier
             // reference (current semantics are preserved); the document simply
             // bypasses the cache and every block parses again.
-            expect(runCalls - 1).toBe(3);
+            expect(runCalls - 1).toBe(2);
             await cached.setContents([step3]);
-            expect(runCalls).toBe(1 + 3 + 5);
+            expect(runCalls).toBe(1 + 2 + 3);
             const html = serialize(cached.instances()[0]!);
             expect(html).toContain('[the doc][doc]');
         } finally {
@@ -600,8 +606,8 @@ describe('parse cache reuse accounting', () => {
         }
         expect(results[0]!.tail).toBe(results[1]!.tail);
         expect(results[1]!.tail).toBeLessThanOrEqual(21);
-        expect(results[0]!.afterSetup).toBe(21);
-        expect(results[1]!.afterSetup).toBe(2001);
+        expect(results[0]!.afterSetup).toBe(11);
+        expect(results[1]!.afterSetup).toBe(1001);
     }, 60000);
 
     it('reuses a paragraph once a following real boundary exists', async () => {
@@ -612,15 +618,15 @@ describe('parse cache reuse accounting', () => {
             await harness.setContents(['First paragraph']);
             expect(runCalls).toBe(1);
             await harness.setContents(['First paragraph\n\nSecond paragraph']);
-            expect(runCalls).toBe(3);
+            expect(runCalls).toBe(2);
             await harness.setContents([
                 'First paragraph\n\nSecond paragraph\n\nThird paragraph',
             ]);
-            expect(runCalls).toBe(5);
+            expect(runCalls).toBe(3);
             await harness.setContents([
                 'First paragraph\n\nSecond paragraph\n\nThird paragraph extended',
             ]);
-            expect(runCalls).toBe(6);
+            expect(runCalls).toBe(4);
         } finally {
             harness.app.unmount();
         }
@@ -663,6 +669,18 @@ describe('parse cache reuse accounting', () => {
         }
     });
 
+    it('skips standalone line feeds only for the built-in pipeline', async () => {
+        const harness = mountInstances([cachedSpec()]);
+        try {
+            parseCalls = runCalls = 0;
+            await harness.setContents(['\n\nFirst\n\n\nSecond\n\n']);
+            expect(parseCalls).toBe(2);
+            expect(runCalls).toBe(2);
+        } finally {
+            harness.app.unmount();
+        }
+    });
+
     it('keeps bypassing after installed plugin props are replaced', async () => {
         let pluginRuns = 0;
         const countingPlugin: Plugin = () => () => {
@@ -679,7 +697,7 @@ describe('parse cache reuse accounting', () => {
             await nextTick();
             const beforeAppend = pluginRuns;
             await harness.setContents([content + ' extended']);
-            expect(pluginRuns - beforeAppend).toBeGreaterThan(1);
+            expect(pluginRuns - beforeAppend).toBe(7);
         } finally {
             harness.app.unmount();
         }
