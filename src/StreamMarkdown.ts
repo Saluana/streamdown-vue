@@ -292,6 +292,7 @@ export const StreamMarkdown = defineComponent({
             vnodes: VNode[];
             context: unknown[];
             completed: boolean;
+            // Cumulative through this record, since reuse is prefix-only.
             needsMath: boolean;
         };
         const parseCache: {
@@ -575,8 +576,8 @@ export const StreamMarkdown = defineComponent({
                     continue;
                 }
                 const tree = processor.runSync(processor.parse(input)) as Root;
-                const blockNeedsMath = !processorHasKatex && containsMath(tree);
-                needsMath ||= blockNeedsMath;
+                if (!processorHasKatex && !needsMath)
+                    needsMath = containsMath(tree);
                 const nodes = renderChildren(tree.children as any[]);
                 const completed =
                     i < lastMeaningfulIndex || Boolean(openFenceInfo);
@@ -588,7 +589,7 @@ export const StreamMarkdown = defineComponent({
                         vnodes: rendered,
                         context: renderContext,
                         completed,
-                        needsMath: blockNeedsMath,
+                        needsMath,
                     });
                 vnodes.push(...rendered);
             }
