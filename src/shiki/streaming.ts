@@ -4,19 +4,20 @@ import {
     type GrammarState,
     type HighlighterCore,
 } from 'shiki/core';
-import type { Element, ElementContent, Root } from 'hast';
+import type { Element, Root } from 'hast';
 import type { CodeHighlightInput } from '../types';
+
+const codeNode = (tree: Root) =>
+    (tree.children[0] as Element).children[0] as Element;
 
 /** A single code block's tokenizer. Release the function when its block unmounts. */
 export function createStreamingHighlighter(highlighter: HighlighterCore) {
     let source = '';
     let completeLength = 0;
-    let completeNodes: ElementContent[] = [];
+    let completeHtml = '';
     let state: GrammarState | undefined;
     let context: unknown[] = [];
     let previousHtml = '';
-    const codeNode = (tree: Root) =>
-        (tree.children[0] as Element).children[0] as Element;
 
     return ({ code, language, theme }: CodeHighlightInput): string => {
         // ANSI has its own escape-state machine rather than TextMate grammar state.
@@ -27,56 +28,58 @@ export function createStreamingHighlighter(highlighter: HighlighterCore) {
         const nextContext = [
             language,
             isSpecialLang(language) ? null : highlighter.getLanguage(language),
-            ...Object.values(options.themes ?? { single: options.theme }).map(
-                (name) => highlighter.getTheme(name!),
+            ...Object.entries(options.themes ?? { single: options.theme }).flatMap(
+                ([key, name]) => [key, highlighter.getTheme(name!)],
             ),
         ];
         const next = code.replace(/\r\n/g, '\n');
-        if (
-            !next.startsWith(source) ||
-            nextContext.length !== context.length ||
-            nextContext.some((value, index) => value !== context[index])
-        ) {
-            source = '';
-            completeLength = 0;
-            completeNodes = [];
-            state = undefined;
-        } else if (next === source && previousHtml) {
-            return previousHtml;
-        }
-        context = nextContext;
+        const reuse =
+            next.startsWith(source) &&
+            nextContext.length === context.length &&
+            nextContext.every((value, index) => value === context[index]);
+        if (reuse && next === source) return previousHtml;
+
+        // Keep the previous snapshot intact if either tokenization fails.
+        const start = reuse ? completeLength : 0;
+        let prefix = reuse ? completeHtml : '';
+        let grammarState = reuse ? state : undefined;
         const boundary = next.lastIndexOf('\n') + 1;
-        if (boundary > completeLength) {
+        if (boundary > start) {
             // Exclude the final newline: its empty line belongs to the mutable tail.
-            const tree = highlighter.codeToHast(
-                next.slice(completeLength, boundary - 1),
-                {
-                    lang: language,
-                    ...options,
-                    grammarState: state,
-                },
-            );
-            if (completeNodes.length)
-                completeNodes.push({ type: 'text', value: '\n' });
-            completeNodes.push(...codeNode(tree).children);
-            state = highlighter.getLastGrammarState(tree);
-            completeLength = boundary;
+            const tree = highlighter.codeToHast(next.slice(start, boundary - 1), {
+                lang: language,
+                ...options,
+                grammarState,
+            });
+            prefix += hastToHtml(codeNode(tree).children) + '\n';
+            grammarState = highlighter.getLastGrammarState(tree);
         }
-        const tree = highlighter.codeToHast(next.slice(completeLength), {
+        const tree = highlighter.codeToHast(next.slice(boundary), {
             lang: language,
             ...options,
-            grammarState: state,
+            grammarState,
         });
-        const tail = codeNode(tree);
-        tail.children = completeNodes.length
-            ? [
-                  ...completeNodes,
-                  { type: 'text', value: '\n' },
-                  ...tail.children,
-              ]
-            : tail.children;
+        if (prefix) {
+            // Serialize the empty wrapper so even a theme attribute containing
+            // </code> cannot be confused with the actual closing tag.
+            const tail = codeNode(tree);
+            const children = tail.children;
+            tail.children = [];
+            const wrapper = hastToHtml(tree);
+            const end = wrapper.lastIndexOf('</code>');
+            previousHtml =
+                wrapper.slice(0, end) +
+                prefix +
+                hastToHtml(children) +
+                wrapper.slice(end);
+        } else {
+            previousHtml = hastToHtml(tree);
+        }
+        context = nextContext;
         source = next;
-        previousHtml = hastToHtml(tree);
+        completeLength = boundary;
+        completeHtml = prefix;
+        state = grammarState;
         return previousHtml;
     };
 }
