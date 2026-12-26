@@ -297,6 +297,7 @@ export const StreamMarkdown = defineComponent({
         };
         const parseCache: {
             source: string | null;
+            reusableMode?: boolean;
             records: CachedBlock[];
         } = {
             source: null,
@@ -347,6 +348,17 @@ export const StreamMarkdown = defineComponent({
             parseCache.source = null;
         });
 
+        const wrap = (vnodes: any[]) => {
+            const rootClass = [
+                'streamdown-vue space-y-4',
+                props.class,
+                props.className,
+            ]
+                .filter(Boolean)
+                .join(' ');
+            return h('div', { class: rootClass || undefined }, vnodes);
+        };
+
         return () => {
             // Read so this component re-renders when KaTeX finishes loading.
             void mathVersion.value;
@@ -362,9 +374,13 @@ export const StreamMarkdown = defineComponent({
             hardenOptions.allowedLinkPrefixes = props.allowedLinkPrefixes;
             hardenOptions.defaultOrigin = props.defaultOrigin;
             const renderContext: unknown[] = [
+                // Keep variable-length sections distinct even when a component
+                // name and string override also look like allowed URL prefixes.
+                props.allowedImagePrefixes.length,
+                props.allowedLinkPrefixes.length,
+                props.codeBlockActions.length,
                 ...Object.entries(props.components).flat(),
                 ...props.allowedImagePrefixes,
-                null,
                 ...props.allowedLinkPrefixes,
                 props.defaultOrigin,
                 JSON.stringify(props.shikiTheme),
@@ -388,6 +404,27 @@ export const StreamMarkdown = defineComponent({
                     )
                     .join('');
                 if (text.trim()) markdownSrc = text;
+            }
+
+            // An identical effective document needs no repair or parsing.
+            // Keep the normal VNode lifetime: only completed blocks are memoized.
+            if (
+                markdownSrc === parseCache.source &&
+                parseCache.reusableMode === props.parseIncompleteMarkdown &&
+                !props.remarkPlugins.length &&
+                !props.rehypePlugins.length &&
+                parseCache.records.length &&
+                parseCache.records.every((record) =>
+                    sameRenderContext(record.context)
+                )
+            ) {
+                const nodes = parseCache.records.flatMap((record) => {
+                    if (!record.completed) {
+                        record.vnodes = renderChildren(record.tree.children);
+                    }
+                    return record.vnodes;
+                });
+                return wrap(nodes);
             }
 
             // --- Progressive fenced code support (improved) ---
@@ -613,6 +650,12 @@ export const StreamMarkdown = defineComponent({
             }
             parseCache.records = cacheEligible ? nextRecords : [];
             parseCache.source = markdownSrc;
+            // Open fences have extra output outside the records. Pending math
+            // must keep reaching preloadMath so a failed load can retry.
+            parseCache.reusableMode =
+                cacheEligible && !openFenceInfo && !needsMath
+                    ? props.parseIncompleteMarkdown
+                    : undefined;
 
             // First math seen without KaTeX: load it, then re-render. A failed
             // load leaves the TeX source shown; the next render with math retries.
@@ -649,14 +692,7 @@ export const StreamMarkdown = defineComponent({
                           })
                 );
             }
-            const rootClass = [
-                'streamdown-vue space-y-4',
-                props.class,
-                props.className,
-            ]
-                .filter(Boolean)
-                .join(' ');
-            return h('div', { class: rootClass || undefined }, vnodes);
+            return wrap(vnodes);
         };
     },
 });
