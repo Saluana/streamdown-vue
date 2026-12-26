@@ -15,6 +15,28 @@ let nextId = 0;
 // indefinitely. Each mount gets a fresh namespace for SVG ids and references.
 const cache = new Map<string, string>();
 const MAX_CACHED_DIAGRAMS = 32;
+// Share raw SVG only. Each live view scopes its own copy after awaiting it.
+const pending = new Map<string, Promise<string>>();
+function renderDiagram(mermaid: typeof import('mermaid').default, code: string) {
+    // Another view may have finished while this one awaited the import.
+    const cached = cache.get(code);
+    if (cached) return cached;
+    const existing = pending.get(code);
+    if (existing) return existing;
+
+    const job = mermaid
+        .render(`streamdown-mermaid-${++nextId}`, code)
+        .then(({ svg }) => {
+            cache.set(code, svg);
+            if (cache.size > MAX_CACHED_DIAGRAMS)
+                cache.delete(cache.keys().next().value!);
+            return svg;
+        })
+        .finally(() => pending.delete(code));
+    pending.set(code, job);
+    return job;
+}
+
 const scopeSvg = (source: string, prefix: string): string => {
     const document = new DOMParser().parseFromString(source, 'image/svg+xml');
     const ids = new Map<string, string>();
@@ -83,14 +105,7 @@ export default defineComponent({
                     mermaid.initialize({ startOnLoad: false });
                     initialized = true;
                 }
-                const { svg: output } = await mermaid.render(
-                    `streamdown-mermaid-${++nextId}`,
-                    code
-                );
-                cache.delete(code);
-                cache.set(code, output);
-                if (cache.size > MAX_CACHED_DIAGRAMS)
-                    cache.delete(cache.keys().next().value!);
+                const output = await renderDiagram(mermaid, code);
                 if (disposed || token !== revision) return;
                 svg.value = scopeSvg(output, viewId);
                 error.value = '';
