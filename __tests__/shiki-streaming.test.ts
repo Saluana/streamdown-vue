@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import type { Element } from 'hast';
-import { createHighlighterCore, type HighlighterCore } from 'shiki/core';
+import { createHighlighterCore, hastToHtml, type HighlighterCore } from 'shiki/core';
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
 import javascript from '@shikijs/langs/javascript';
 import githubLight from '@shikijs/themes/github-light';
@@ -54,11 +54,90 @@ describe('streaming Shiki HTML', () => {
         check(first, 'js', { light, dark });
         check(first, 'js', { dark: light, light: dark });
         check(first, 'text');
+        check('literal\r\r\nnext\n', 'text');
         check(first + '<img onerror="alert(1)">\n', 'plaintext');
         check('\x1b[31mred\n', 'ansi');
         check('\x1b[31mred\nmore\x1b[0m', 'ansi');
         check(first);
         comparison()(first);
+    });
+
+    it('keeps marker-like source, tags and replacement sequences escaped', () => {
+        const check = comparison({
+            ...highlighter,
+            codeToHtml() { throw new Error('unexpected fallback'); },
+        });
+        const prefix = '<!--streamdown-prefix--> $& $$ </code><img src=x>\n';
+        check(prefix, 'text');
+        check(prefix + '<!--streamdown-prefix--><script>', 'text');
+    });
+
+    it('uses full original input for nonstandard wrappers, lines and slot collisions', () => {
+        for (const shape of ['root', 'pre', 'code', 'line', 'separator', 'collision']) {
+            const calls: string[] = [];
+            const custom: HighlighterCore = {
+                ...highlighter,
+                codeToHast(code, options) {
+                    const tree = highlighter.codeToHast(code, options);
+                    const pre = tree.children[0] as Element;
+                    const block = pre.children[0] as Element;
+                    if (shape === 'root') tree.children.unshift({ type: 'text', value: 'intro' });
+                    if (shape === 'pre') pre.tagName = 'section';
+                    if (shape === 'code') block.tagName = 'samp';
+                    if (shape === 'line' && code.endsWith('tail'))
+                        block.children = [{ type: 'text', value: code }];
+                    if (shape === 'separator')
+                        block.children = block.children.filter(node => node.type !== 'text');
+                    if (shape === 'collision')
+                        pre.properties.title = '</code><!--streamdown-prefix-->';
+                    return tree;
+                },
+                codeToHtml(code, options) {
+                    calls.push(code);
+                    return hastToHtml(custom.codeToHast(code, options));
+                },
+            };
+            const render = createStreamingHighlighter(custom);
+            const code = '<img src=x>\r\nsecond\ntail';
+            const expected = hastToHtml(custom.codeToHast(code, { lang: 'text', theme: light }));
+            const html = render({ code, language: 'text', theme: light });
+            expect(html).toBe(expected);
+            expect(html).not.toContain('<img');
+            expect(calls).toEqual([code]);
+        }
+    });
+
+    it('falls back if a copied tree lost its grammar state, then resumes safely', () => {
+        let copy = false;
+        const calls: string[] = [];
+        const check = comparison({
+            ...highlighter,
+            codeToHast(code, options) {
+                const tree = highlighter.codeToHast(code, options);
+                return copy ? { ...tree } : tree;
+            },
+            codeToHtml(code, options) {
+                calls.push(code);
+                return highlighter.codeToHtml(code, options);
+            },
+        });
+        check('a\n');
+        copy = true;
+        const code = 'a\n/*\ncomment';
+        check(code);
+        expect(calls).toEqual([code, code]);
+        copy = false;
+        check(code + '\n*/');
+        expect(calls).toHaveLength(2);
+    });
+
+    it('distinguishes names even when a theme resolver shares objects', () => {
+        const check = comparison({
+            ...highlighter,
+            getTheme: () => highlighter.getTheme(light),
+        });
+        check('const x = 1;\n', 'js', light);
+        check('const x = 1;\n', 'js', dark);
     });
 
     it('never revisits completed HAST nodes on later appends', () => {
