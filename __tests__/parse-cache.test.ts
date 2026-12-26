@@ -586,6 +586,39 @@ describe('parse cache differential output', () => {
 });
 
 describe('unchanged effective documents', () => {
+    it('forwards the current image policy to open, closed and cached Mermaid overrides', async () => {
+        const prefixes = ref(['blob:', 'data:image/']);
+        const Diagram = defineComponent({
+            props: { code: String, streaming: Boolean, allowedImagePrefixes: Array },
+            setup: (props) => () => h('figure', {
+                'data-policy': props.allowedImagePrefixes?.join(','),
+                'data-state': props.streaming ? 'open' : 'closed',
+            }, props.code),
+        });
+        const harness = mountInstances([cachedSpec(() => ({
+            components: { mermaid: Diagram },
+            allowedImagePrefixes: prefixes.value,
+        }))]);
+        try {
+            const open = '```mermaid\ngraph TD; A-->B';
+            await harness.setContents([open]);
+            expect(serialize(harness.container)).toContain(
+                '<figure data-policy="blob:,data:image/" data-state="open">graph TD; A-->B</figure>'
+            );
+            await harness.setContents([open + '\n```\n\nTail']);
+            expect(serialize(harness.container)).toContain(
+                '<figure data-policy="blob:,data:image/" data-state="closed">graph TD; A-->B\n</figure>'
+            );
+            prefixes.value.splice(0);
+            await nextTick();
+            expect(serialize(harness.container)).toContain(
+                '<figure data-policy="" data-state="closed">graph TD; A-->B\n</figure>'
+            );
+        } finally {
+            harness.app.unmount();
+        }
+    });
+
     it('skips parsing for equivalent props while patching the wrapper and reactive children', async () => {
         const tick = ref(0);
         const label = ref('first');
