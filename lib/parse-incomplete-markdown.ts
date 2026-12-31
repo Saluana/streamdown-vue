@@ -2,8 +2,6 @@ const linkImagePattern = /(!?\[)([^\]]*?)$/;
 const boldPattern = /(\*\*)([^*]*?)$/;
 const italicPattern = /(__)([^_]*?)$/;
 const boldItalicPattern = /(\*\*\*)([^*]*?)$/;
-const singleAsteriskPattern = /(\*)([^*]*?)$/;
-const singleUnderscorePattern = /(_)([^_]*?)$/;
 const strikethroughPattern = /(~~)([^~]*?)$/;
 // Removed inlineKatexPattern - no longer processing single dollar signs
 const blockKatexPattern = /(\$\$)([^$]*?)$/;
@@ -12,13 +10,13 @@ const blockKatexPattern = /(\$\$)([^$]*?)$/;
 let lastMaskInput: string | null = null;
 let lastMaskOutput = '';
 
-// Replaces every character inside a fenced code block or an inline code span
+// Replaces every character inside code or an inline link destination
 // with a space (newlines are kept so line-based checks keep working). Counting
 // delimiters on the masked text keeps code content like globs (`**/*.ts`) or
 // like python dunder functions (`__init__`) from being mistaken for unterminated
 // emphasis. An unterminated code region masks the rest of the text, since anything
 // after the opening delimiter is code until it is closed.
-const maskCodeRegions = (text: string): string => {
+const maskLiteralRegions = (text: string): string => {
     if (text === lastMaskInput) return lastMaskOutput;
     const chars = text.split('');
     const maskRange = (start: number, end: number) => {
@@ -30,7 +28,46 @@ const maskCodeRegions = (text: string): string => {
     };
 
     let index = 0;
+    let canIndent = true;
+    let brackets = 0;
     while (index < text.length) {
+        // An indented block cannot interrupt an ordinary paragraph.
+        if (index === 0 || text[index - 1] === '\n') {
+            let start = index;
+            while (text[start] === ' ' || text[start] === '\t') start++;
+            if (
+                canIndent &&
+                (start - index >= 4 || text.slice(index, start).includes('\t'))
+            ) {
+                const newline = text.indexOf('\n', start);
+                const end = newline === -1 ? text.length : newline + 1;
+                maskRange(index, end);
+                index = end;
+                continue;
+            }
+            canIndent = text[start] === '\n' || text[start] === '\r';
+        }
+
+        // Keep the label visible, including its closing bracket. Parentheses
+        // inside a destination can be nested or escaped.
+        if (text[index] === '[') brackets++;
+        if (text[index] === ']' && brackets > 0) {
+            brackets--;
+            if (text[index + 1] === '(') {
+                index += 2;
+                const start = index;
+                let depth = 1;
+                while (index < text.length && depth && text[index] !== '\n') {
+                    const char = text[index++];
+                    if (char === '\\' && index < text.length) index++;
+                    else if (char === '(') depth++;
+                    else if (char === ')') depth--;
+                }
+                maskRange(start, index);
+                continue;
+            }
+        }
+
         if (text[index] !== '`') {
             index++;
             continue;
@@ -61,6 +98,7 @@ const maskCodeRegions = (text: string): string => {
                     : text.length;
             maskRange(index, end);
             index = end;
+            canIndent = true;
             continue;
         }
 
@@ -97,7 +135,7 @@ const maskCodeRegions = (text: string): string => {
 // Handles incomplete links and images by removing them if not closed
 // Brackets inside code are literal, so they are matched on masked text
 const handleIncompleteLinksAndImages = (text: string): string => {
-    const masked = maskCodeRegions(text);
+    const masked = maskLiteralRegions(text);
     // The end-anchored match cannot cross a closing bracket. Skip the
     // prefix so earlier openers don't each rescan it up to the same ']'.
     const suffix = masked.slice(masked.lastIndexOf(']') + 1);
@@ -118,7 +156,7 @@ const handleIncompleteLinksAndImages = (text: string): string => {
 
 // Completes incomplete bold formatting (**)
 const handleIncompleteBold = (text: string): string => {
-    const masked = maskCodeRegions(text);
+    const masked = maskLiteralRegions(text);
     const boldMatch = masked.match(boldPattern);
 
     if (boldMatch) {
@@ -133,7 +171,7 @@ const handleIncompleteBold = (text: string): string => {
 
 // Completes incomplete italic formatting with double underscores (__)
 const handleIncompleteDoubleUnderscoreItalic = (text: string): string => {
-    const masked = maskCodeRegions(text);
+    const masked = maskLiteralRegions(text);
     const italicMatch = masked.match(italicPattern);
 
     if (italicMatch) {
@@ -146,102 +184,60 @@ const handleIncompleteDoubleUnderscoreItalic = (text: string): string => {
     return text;
 };
 
-// Counts single asterisks that are not part of double asterisks, not escaped, and not list markers
-const countSingleAsterisks = (text: string): number => {
-    let count = 0;
-    let lineHasContent = false;
-    for (let index = 0; index < text.length; index++) {
-        const char = text[index]!;
-        if (char === '\n') {
-            lineHasContent = false;
-            continue;
-        }
-        if (char === '*') {
-            const prevChar = text[index - 1];
-            const nextChar = text[index + 1];
-            // An asterisk after only whitespace on its line and followed by
-            // a space or tab is a list marker.
-            const listMarker =
-                !lineHasContent && (nextChar === ' ' || nextChar === '\t');
-            if (
-                prevChar !== '\\' &&
-                !listMarker &&
-                prevChar !== '*' &&
-                nextChar !== '*'
-            ) {
-                count++;
-            }
-        }
-        if (!lineHasContent && char.trim() !== '') lineHasContent = true;
-    }
-    return count;
-};
-
-// Completes incomplete italic formatting with single asterisks (*)
-const handleIncompleteSingleAsteriskItalic = (text: string): string => {
-    const masked = maskCodeRegions(text);
-    const singleAsteriskMatch = masked.match(singleAsteriskPattern);
-
-    if (singleAsteriskMatch) {
-        const singleAsterisks = countSingleAsterisks(masked);
-        if (singleAsterisks % 2 === 1) {
-            return `${text}*`;
-        }
-    }
-
-    return text;
-};
-
-// Counts single underscores that are not part of double underscores, not escaped, and not in math blocks
-// (between $ or $$). Math state is tracked in the same pass instead of rescanning per underscore.
-const countSingleUnderscores = (text: string): number => {
-    let count = 0;
+// Only repair a single marker that can actually start emphasis. Counting
+// markers by parity would pair an identifier or a multiplication sign with
+// a real opener later in the stream.
+const handleIncompleteSingleEmphasis = (
+    text: string,
+    marker: '*' | '_'
+): string => {
+    if (!text.includes(marker)) return text;
+    const masked = maskLiteralRegions(text);
+    let open = false;
     let inInlineMath = false;
     let inBlockMath = false;
 
-    for (let i = 0; i < text.length; i++) {
-        const char = text[i];
-        // Skip escaped dollar signs
-        if (char === '\\' && text[i + 1] === '$') {
-            i++;
+    for (let i = 0; i < masked.length; i++) {
+        const char = masked[i];
+        if (char === '\\') {
+            i++; // An escaped marker or dollar sign is literal.
             continue;
         }
-        if (char === '$') {
-            // Check for block math ($$)
-            if (text[i + 1] === '$') {
+        if (marker === '_' && char === '$') {
+            if (masked[i + 1] === '$') {
                 inBlockMath = !inBlockMath;
-                i++; // Skip the second $
-                inInlineMath = false; // Block math takes precedence
+                inInlineMath = false;
+                i++;
             } else if (!inBlockMath) {
-                // Only toggle inline math if not in block math
                 inInlineMath = !inInlineMath;
             }
             continue;
         }
-        if (char !== '_' || inInlineMath || inBlockMath) continue;
-        const prevChar = text[i - 1];
-        const nextChar = text[i + 1];
-        // Skip if escaped with backslash or part of a double underscore
-        if (prevChar !== '\\' && prevChar !== '_' && nextChar !== '_') {
-            count++;
+        if (char !== marker || inInlineMath || inBlockMath) continue;
+
+        // Use the original neighbors: a masked code span is not whitespace.
+        const before = text[i - 1];
+        const after = text[i + 1];
+        if (before === marker || after === marker) continue;
+        const leftSpace = !before || /\s/.test(before);
+        const rightSpace = !after || /\s/.test(after);
+        const leftPunct = before && /[\p{P}\p{S}]/u.test(before);
+        const rightPunct = after && /[\p{P}\p{S}]/u.test(after);
+
+        // A star can close emphasis inside a word (*one*two), but avoid
+        // guessing that an isolated intraword star (a*b) starts it.
+        if (
+            open &&
+            !leftSpace &&
+            (rightSpace || rightPunct || (marker === '*' && !leftPunct))
+        ) {
+            open = false;
+        } else if (!rightSpace && (leftSpace || leftPunct)) {
+            open = true;
         }
     }
-    return count;
-};
 
-// Completes incomplete italic formatting with single underscores (_)
-const handleIncompleteSingleUnderscoreItalic = (text: string): string => {
-    const masked = maskCodeRegions(text);
-    const singleUnderscoreMatch = masked.match(singleUnderscorePattern);
-
-    if (singleUnderscoreMatch) {
-        const singleUnderscores = countSingleUnderscores(masked);
-        if (singleUnderscores % 2 === 1) {
-            return `${text}_`;
-        }
-    }
-
-    return text;
+    return open ? text + marker : text;
 };
 
 const fenceLine = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})([^\n]*)$/;
@@ -340,7 +336,7 @@ const handleIncompleteInlineCode = (text: string): string => {
 
 // Completes incomplete strikethrough formatting (~~)
 const handleIncompleteStrikethrough = (text: string): string => {
-    const masked = maskCodeRegions(text);
+    const masked = maskLiteralRegions(text);
     const strikethroughMatch = masked.match(strikethroughPattern);
 
     if (strikethroughMatch) {
@@ -374,7 +370,7 @@ const countSingleDollarSigns = (text: string): number => {
 // Completes incomplete block KaTeX formatting ($$)
 const handleIncompleteBlockKatex = (text: string): string => {
     // Count all $$ pairs in the text
-    const masked = maskCodeRegions(text);
+    const masked = maskLiteralRegions(text);
     const dollarPairs = (masked.match(/\$\$/g) || []).length;
     // if odd number of $$ we attempt to close it later (no logging in production)
 
@@ -441,7 +437,7 @@ const handleIncompleteBoldItalic = (text: string): string => {
         return text;
     }
 
-    const masked = maskCodeRegions(text);
+    const masked = maskLiteralRegions(text);
     const boldItalicMatch = masked.match(boldItalicPattern);
 
     if (boldItalicMatch) {
@@ -474,8 +470,8 @@ export const parseIncompleteMarkdown = (text: string): string => {
     result = handleIncompleteBoldItalic(result);
     result = handleIncompleteBold(result);
     result = handleIncompleteDoubleUnderscoreItalic(result);
-    result = handleIncompleteSingleAsteriskItalic(result);
-    result = handleIncompleteSingleUnderscoreItalic(result);
+    result = handleIncompleteSingleEmphasis(result, '*');
+    result = handleIncompleteSingleEmphasis(result, '_');
     result = handleIncompleteInlineCode(result);
     result = handleIncompleteStrikethrough(result);
 

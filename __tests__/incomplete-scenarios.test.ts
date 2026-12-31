@@ -7,6 +7,46 @@ import { StreamMarkdown } from '../src/StreamMarkdown';
 // Utility to count occurrences
 const count = (s: string, needle: string) => s.split(needle).length - 1;
 
+describe('single emphasis markers in streaming text', () => {
+    for (const input of [
+        'Call my_func now.',
+        'See [docs](https://x.com/a_b.js)',
+        'Use 5 * 3 here.',
+        'price: 3 * 4 = 12',
+        'x = a*b',
+        '    indented 2 * 3',
+        '    *literal\n    _literal',
+        'Example:\n\n\t*literal',
+        'See [docs](https://x.com/path(a)/_file)',
+        'Already *closed* and _done_, including *one*two.',
+        'Escaped \\*literal and \\_literal',
+    ]) {
+        it(`leaves ${JSON.stringify(input)} unchanged`, () => {
+            expect(parseIncompleteMarkdown(input)).toBe(input);
+        });
+    }
+
+    it('still closes real emphasis next to literal markers', () => {
+        for (const [input, marker] of [
+            ['Call my_func with _partial', '_'],
+            ['Use 5 * 3 then *continue', '*'],
+            ['    *literal\n\nThen *partial', '*'],
+            ['See [docs](https://x.com/_path) and (_partial', '_'],
+            ['Text\n    *continued', '*'],
+            ['Try *`code`', '*'],
+        ] as const) {
+            expect(parseIncompleteMarkdown(input)).toBe(input + marker);
+        }
+    });
+
+    it('renders a multiplication expression as text by default', async () => {
+        const html = await renderToString(
+            h(StreamMarkdown, { content: 'x = a*b' })
+        );
+        expect(html).toContain('x = a*b');
+    });
+});
+
 describe('incomplete streaming / markdown scenarios', () => {
     it('1. progressive second code fence shows partial code without duplication', async () => {
         const step1 = '```js\nconsole.log(1);\n```\n\n';
